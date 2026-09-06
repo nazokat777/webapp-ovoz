@@ -3981,13 +3981,25 @@ def _dedupe_repeated_words(text):
     return " ".join(cleaned)
 
 
-def _format_text_with_timestamps(segments, chunk_offset_sec=0, marker_interval=30):
+def _format_text_with_timestamps(segments, chunk_offset_sec=0, marker_interval=30,
+                                 bosh_kesim_sec=0, oxir_kesim_sec=None):
     """Whisper segmentlarini har 30 sek belgi bilan formatlash.
     Misol: '[00:00] Salom... [00:30] Bugun... [01:00] Ko'rib chiqamiz...'
 
     segments: Whisper verbose_json'dan kelgan segmentlar ro'yxati
     chunk_offset_sec: bu bo'lakning butun audio'da boshlanish vaqti (sekundlar)
     marker_interval: belgi qo'yiladigan interval (default: har 30 sek)
+    bosh_kesim_sec / oxir_kesim_sec: bo'lak ICHIDAGI (lokal) vaqt —
+        boshlanishi bosh_kesim_sec dan OLDIN yoki oxir_kesim_sec dan
+        KEYIN bo'lgan segmentlar tashlanadi.
+
+    NEGA KESIM: bo'laklar 30 soniya ustma-ust o'qiladi (chetdagi so'z
+    kesilmasin deb). Ilgari ikkala bo'lakning ham ustma-ust qismi matnga
+    kirardi — PDF'da [09:01] va [09:00] ostida bir xil parcha ikki marta
+    (2026-09-06). Endi ustma-ust joy O'RTASIDAN kesiladi: oldingi bo'lak
+    15 s dan keyingisini, keyingi bo'lak 15 s gacha bo'lganini tashlaydi.
+    Chegarani kesib o'tgan segment saqlanadi — bo'shliq qolmaydi, eng
+    ko'pi bitta segmentcha takror qolishi mumkin.
     """
     if not segments:
         return ""
@@ -3997,7 +4009,12 @@ def _format_text_with_timestamps(segments, chunk_offset_sec=0, marker_interval=3
     last_marker_sec = -marker_interval
 
     for seg in segments:
-        seg_start = chunk_offset_sec + (seg.get("start") or 0)
+        lokal_start = float(seg.get("start") or 0)
+        if lokal_start < bosh_kesim_sec:
+            continue
+        if oxir_kesim_sec is not None and lokal_start >= oxir_kesim_sec:
+            continue
+        seg_start = chunk_offset_sec + lokal_start
         seg_text = (seg.get("text") or "").strip()
         if not seg_text:
             continue
@@ -4141,6 +4158,11 @@ def _cleanup_uzbek_transcript_chunk(text, _segment_rejimi=False):
         "for Uzbek sounds — normalise the CHARACTERS, not the words:\n"
         "   • ş→sh, ç→ch, ı→i, ö→o', ü→u, ğ→g'\n"
         "   • Kazakh қ→q, ң→ng, ы→i, ә→a\n"
+        "   • Turkish-style 'c' for the Uzbek 'j' sound: cazba→jazba, "
+        "macnun→majnun, maczub→majzub, can→jon, choida→joyida. "
+        "Uzbek Latin has no standalone 'c' (only in 'ch'), so any 'c' NOT "
+        "followed by 'h' is this error. Also: -mastan→-masdan, "
+        "bolib/bolmagil→bo'lib/bo'lmagil, ushanda→o'shanda, indi→endi.\n"
         "   • Cyrillic Uzbek → Latin Uzbek (same words, different script)\n"
         "1b) SYSTEMATIC UZBEK SPELLING ERRORS. whisper-large-v3 writes Uzbek "
         "with a Turkic-style spelling. Restore the standard Uzbek form — these "
@@ -4439,7 +4461,8 @@ def _try_transcribe_audio_chat(chunk_path, source_lang, headers):
 
 
 def _try_transcribe(chunk_path, model, source_lang, url, headers, chunk_offset_sec=0,
-                    want_timestamps=None, supported_langs=None):
+                    want_timestamps=None, supported_langs=None,
+                    bosh_kesim_sec=0, oxir_kesim_sec=None):
     """Bitta bo'lakni belgilangan model bilan transkripsiya qilish.
     7 marta retry (HTTP 429/500/502/503/504/timeout/connection errors).
     Backoff: 1s, 2s, 4s, 8s, 15s, 30s, 60s — total ~120s max.
@@ -4488,7 +4511,10 @@ def _try_transcribe(chunk_path, model, source_lang, url, headers, chunk_offset_s
                 if is_whisper1:
                     segments = result.get("segments") or []
                     if segments:
-                        text = _format_text_with_timestamps(segments, chunk_offset_sec)
+                        text = _format_text_with_timestamps(
+                            segments, chunk_offset_sec,
+                            bosh_kesim_sec=bosh_kesim_sec,
+                            oxir_kesim_sec=oxir_kesim_sec)
                     else:
                         text = (result.get("text") or "").strip()
                 else:
@@ -5040,6 +5066,11 @@ def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_o
             return idx, None, None
 
         chunk_offset_sec = (idx - 1) * WHISPER_CHUNK_SECONDS
+        # ULASH KESIMI: ustma-ust 30 s ning o'rtasidan. Birinchi bo'lak
+        # boshini, oxirgi bo'lak oxirini kesmaydi. idx 1-dan boshlanadi.
+        _yarim = WHISPER_CHUNK_OVERLAP / 2.0
+        bosh_kesim_sec = _yarim if idx > 1 else 0
+        oxir_kesim_sec = (WHISPER_CHUNK_SECONDS + _yarim) if idx < total else None
 
         # ── SIFAT NAZORATI ──────────────────────────────────────────────
         # Talab: sifatsiz matn HECH QANDAY HOLATDA berilmasin.
@@ -5105,7 +5136,8 @@ def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_o
                     text, err = _try_transcribe(
                         chunk_path, model, source_lang, a_url, a_headers,
                         chunk_offset_sec=chunk_offset_sec, want_timestamps=want_ts,
-                        supported_langs=a_langs)
+                        supported_langs=a_langs,
+                        bosh_kesim_sec=bosh_kesim_sec, oxir_kesim_sec=oxir_kesim_sec)
                 if _is_good(text):
                     if clean_candidates or errors:
                         logging.info("Bo'lak %s/%s %s bilan olindi (%s-tur)",

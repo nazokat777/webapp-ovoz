@@ -154,6 +154,35 @@ check("biroz farqli gaplar TEGILMAYDI",
       natija.strip() == xom.strip(), natija)
 check("bo'sh matnda yiqilmaydi", bot._yonma_yon_takror_gaplarni_yig("") == "")
 
+print("[4c] ULASH KESIMI — ustma-ust 30 s ikki marta chiqmasin")
+# PDF (2026-09-06): [09:01] va [09:00] ostida bir xil parcha ikki marta —
+# ikkala bo'lak ham ustma-ust joyni o'qigan. Endi o'rtadan kesiladi.
+segs = [{"start": 0.0, "text": "bosh"}, {"start": 10.0, "text": "on"},
+        {"start": 14.9, "text": "on besh oldi"}, {"start": 15.0, "text": "on besh"},
+        {"start": 100.0, "text": "yuz"}, {"start": 194.0, "text": "kesim oldi"},
+        {"start": 195.0, "text": "kesim"}, {"start": 205.0, "text": "dum"}]
+f = bot._format_text_with_timestamps
+hammasi = f(segs, 0)
+check("kesimsiz hamma segment kiradi", "bosh" in hammasi and "dum" in hammasi)
+bosh = f(segs, 0, bosh_kesim_sec=15)
+check("bosh kesimi: 15 s dan oldingilar tashlandi",
+      "bosh" not in bosh and "on besh oldi" not in bosh, bosh)
+check("bosh kesimi: 15.0 s dagi segment SAQLANADI (chegara)", "on besh" in bosh, bosh)
+oxir = f(segs, 0, oxir_kesim_sec=195)
+check("oxir kesimi: 195 s dan keyingilar tashlandi",
+      "kesim" not in oxir.replace("kesim oldi", "") and "dum" not in oxir, oxir)
+check("oxir kesimi: 194 s dagi segment saqlanadi", "kesim oldi" in oxir, oxir)
+check("bo'sh natijada yiqilmaydi", f(segs, 0, bosh_kesim_sec=999) == "")
+# Ulash: birinchi bo'lak boshini, oxirgisi oxirini KESMAYDI
+_m2 = open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read()
+check("kesim WHISPER_CHUNK_OVERLAP/2 dan hisoblanadi", "WHISPER_CHUNK_OVERLAP / 2.0" in _m2)
+check("birinchi bo'lak boshi kesilmaydi", "if idx > 1 else 0" in _m2)
+check("oxirgi bo'lak oxiri kesilmaydi", "if idx < total else None" in _m2)
+check("_try_transcribe kesimni formatga uzatadi",
+      "bosh_kesim_sec=bosh_kesim_sec" in _m2 and "oxir_kesim_sec=oxir_kesim_sec" in _m2)
+# Tozalash prompti: turkcha c -> j
+check("promptda c->j qoidasi (cazba->jazba)", "cazba→jazba" in _m2)
+
 print("[5] YAKUNIY TOZALASH — ikkalasi birga")
 xom = ("[00:00] Salom, do'stlar. Subtitrlarni DimaTorzok tayyorladi\n"
        "[00:54] Subtitrlarni DimaTorzok tayyorladi\n"
