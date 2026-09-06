@@ -4144,11 +4144,22 @@ def _belgilarni_qayta_joylash(xom, toza):
     yigindi = len(qismlar[0].split())
     for belgi, q in zip(belgilar, qismlar[1:]):
         poz = int(round(yigindi / xom_jami * n))
-        # Gap chegarasiga surish: oldinga 5 so'zgacha, keyin orqaga 5 gacha
-        for j in list(range(poz, min(poz + 5, n))) + list(range(poz - 1, max(poz - 6, 0), -1)):
-            if j > 0 and toza_sozlar[j - 1][-1:] in ".!?":
-                poz = j
-                break
+
+        def _chegara(j):
+            # Matn boshi ham chegara; aks holda oldingi so'z gap tugatuvchi
+            return j == 0 or toza_sozlar[j - 1][-1:] in ".!?"
+
+        # ENG YAQIN gap chegarasiga surish (masofa bo'yicha, 5 so'zgacha).
+        # Sinov ushlagan xato: [00:00] matn boshida (j=0, chegara!) turishi
+        # kerak edi, faqat oldinga qidirilib 3-so'zdan keyinga surilgan.
+        if not _chegara(poz):
+            for d in range(1, 6):
+                if poz + d <= n and _chegara(poz + d):
+                    poz = poz + d
+                    break
+                if poz - d >= 0 and _chegara(poz - d):
+                    poz = poz - d
+                    break
         if poz < n:
             joylar.setdefault(poz, []).append(belgi)
         yigindi += len(q.split())
