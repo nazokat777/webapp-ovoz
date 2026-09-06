@@ -289,6 +289,46 @@ finally:
     bot.requests.post = _asl_post
     bot._chat_attempts = _asl_att
 
+print("[5d] ADMIN UCHUN MUXLISA — o'zbek nutqda eng aniq STT")
+# O'lchandi (2026-09-06): Whisper xom "Asak keyn, alloh tamamga qadan bosa
+# alat"; Muxlisa xom "Alloh subhanahu va taoloning huzuriga qanday kirishga
+# umid qilsinki..." — [?]=0. Egasi o'z ma'ruzalari uchun shuni olishi kerak.
+_asl_mux = bot.transcribe_muhlisa
+_asl_uni = bot.transcribe_unified
+_asl_admins = set(bot.ADMIN_USER_IDS)
+_asl_key = bot.MUXLISA_KEY
+_asl_flag = bot.MUXLISA_FOR_ADMIN
+_yol = []
+bot.transcribe_muhlisa = lambda f, cb=None, fr=None: (_yol.append("muxlisa"), "M")[1]
+bot.transcribe_unified = lambda f, cb=None, lang="uz", fr=None: (_yol.append("whisper"), "W")[1]
+bot.MUXLISA_KEY = "soxta"
+try:
+    bot.ADMIN_USER_IDS.clear(); bot.ADMIN_USER_IDS.update({777001})
+    bot.MUXLISA_FOR_ADMIN = True
+    _yol.clear(); bot._transcribe_for_user(777001, "/x.mp3", "uz")
+    check("admin + uz -> Muxlisa", _yol == ["muxlisa"], _yol)
+    _yol.clear(); bot._transcribe_for_user(777001, "/x.mp3", "ru")
+    check("admin + ru -> Whisper (probe yo'li)", _yol == ["whisper"], _yol)
+    _yol.clear(); bot._transcribe_for_user(555002, "/x.mp3", "uz")
+    check("oddiy bepul foydalanuvchi -> Whisper (Muxlisa Premium'da qoladi)",
+          _yol == ["whisper"], _yol)
+    bot.MUXLISA_FOR_ADMIN = False
+    _yol.clear(); bot._transcribe_for_user(777001, "/x.mp3", "uz")
+    check("MUXLISA_FOR_ADMIN=0 -> admin ham Whisper", _yol == ["whisper"], _yol)
+    # Muxlisa yiqilsa Whisper'ga tushadi — matn yo'qolmaydi
+    bot.MUXLISA_FOR_ADMIN = True
+    def _yiqil(f, cb=None, fr=None):
+        _yol.append("muxlisa"); raise RuntimeError("503")
+    bot.transcribe_muhlisa = _yiqil
+    _yol.clear(); out = bot._transcribe_for_user(777001, "/x.mp3", "uz")
+    check("Muxlisa yiqilsa Whisper'ga tushadi", _yol == ["muxlisa", "whisper"] and out == "W", (_yol, out))
+finally:
+    bot.transcribe_muhlisa = _asl_mux
+    bot.transcribe_unified = _asl_uni
+    bot.ADMIN_USER_IDS.clear(); bot.ADMIN_USER_IDS.update(_asl_admins)
+    bot.MUXLISA_KEY = _asl_key
+    bot.MUXLISA_FOR_ADMIN = _asl_flag
+
 print("[6] TARJIMA — parafraza taqiqlandi, asl matn ham yuboriladi")
 # Foydalanuvchi shikoyati (2026-09-02): "gaplarini o'zgartirib tashlagan".
 # Eski promptdagi "literary style" va "IDIOMS" qoidalari modelga gapni

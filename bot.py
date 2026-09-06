@@ -2561,15 +2561,25 @@ def transcribe_muhlisa(file_path, progress_cb=None, failed_ranges_out=None):
 # pullik Standart userlar esa arzon engine olardi. Bu teskari mantiq edi.
 # Kerak bo'lsa eski holatga qaytarish: MUXLISA_FOR_FREE=1 env qo'shing.
 MUXLISA_FOR_FREE = os.getenv("MUXLISA_FOR_FREE", "").strip().lower() in ("1", "true", "yes")
+# ADMIN (egasi) ham Muxlisa oladi. O'lchandi (2026-09-06, 190 s o'zbek
+# ma'ruza): Whisper xom natijasi "Asak keyn, alloh tamamga qadan bosa
+# alat" — LLM tozalashsiz o'qib bo'lmaydi; Muxlisa xom natijasi "Alloh
+# subhanahu va taoloning huzuriga qanday kirishga umid qilsinki..." —
+# darrov toza, [?] = 0. Egasining o'z ma'ruzalari uchun bu sifat farqi
+# pulga arziydi; mijozlar uchun esa Premium tarif qoladi.
+# O'chirish: MUXLISA_FOR_ADMIN=0
+MUXLISA_FOR_ADMIN = os.getenv("MUXLISA_FOR_ADMIN", "1").strip().lower() in ("1", "true", "yes")
 
 
 def _transcribe_for_user(user_id, file_path, language="uz", progress_cb=None, failed_ranges_out=None):
     """User tarifiga qarab to'g'ri STT'ga yo'naltiradi.
-    PREMIUM tarif (pro_*) + Uzbek → Muhlisa AI (eng yuqori sifat, qimmat).
-    Qolgan hamma holat → OpenAI Whisper.
+    PREMIUM tarif (pro_*) yoki ADMIN + Uzbek → Muhlisa AI (eng yuqori sifat, qimmat).
+    Qolgan hamma holat → Whisper (Groq).
     """
     tariff = get_user_tariff(user_id)
-    use_muxlisa = _is_user_pro_tariff(user_id) or (MUXLISA_FOR_FREE and tariff == "free")
+    use_muxlisa = (_is_user_pro_tariff(user_id)
+                   or (MUXLISA_FOR_FREE and tariff == "free")
+                   or (MUXLISA_FOR_ADMIN and _is_admin_id(user_id)))
     if use_muxlisa and language == "uz" and MUXLISA_KEY:
         logging.info(f"🌟 Muhlisa STT (tarif={tariff}) user_id={user_id}")
         try:
