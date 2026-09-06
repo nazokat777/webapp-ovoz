@@ -189,6 +189,29 @@ check("sarlavhasiz 429 -> bir marta, KUTILMADI (kvota tiklanmaydi)",
       _log.count("gemini-3.5-flash") == 1 and not _uyqu, (_log, _uyqu))
 check("sarlavhasiz 429 da ham natija keyingi provayderdan", txt == "NATIJA")
 
+# Gemini sarlavha BERMAYDI, kutish qiymati javob TANASIDA (jonli, 2026-09-06):
+#   {"error": {..., "details": [{"retryDelay": "41s"}]}}
+def _post_429_tanada(url, **kw):
+    _log.append(kw["json"]["model"])
+    if kw["json"]["model"] == "gemini-3.5-flash" and _log.count("gemini-3.5-flash") == 1:
+        return _R(429, text='{"error":{"code":429,"details":[{"retryDelay":"5s"}]}}', headers={})
+    return _R(200, _javob("NATIJA"))
+_log.clear(); _uyqu.clear()
+bot._provider_cooldown.clear()
+bot.requests.post = _post_429_tanada
+def _soxta_uyqu2(s):
+    _uyqu.append(s)
+    bot._provider_cooldown.pop("gemini-3.5-flash", None)   # real vaqt o'tmaydi
+bot.time.sleep = _soxta_uyqu2
+try:
+    txt, err = bot._chat_request({"messages": []}, label="sinov")
+finally:
+    bot.time.sleep = _asl_uyqu
+check("tanadagi retryDelay o'qildi -> kutib qayta urinildi",
+      _log.count("gemini-3.5-flash") == 2 and _uyqu and 5 <= _uyqu[0] <= 6, (_log, _uyqu))
+check("qayta urinish Gemini'dan natija berdi (qwen chaqirilmadi)",
+      txt == "NATIJA" and _log == ["gemini-3.5-flash", "gemini-3.5-flash"], _log)
+
 bot._provider_cooldown.clear()
 bot.requests.post = lambda url, **kw: _R(500, text="server xato")
 txt, err = bot._chat_request({"messages": []})

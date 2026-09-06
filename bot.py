@@ -504,6 +504,12 @@ def _chat_request(payload, timeout=300, label=""):
                     # bir xil tugagan kvotani QAYTA-QAYTA sinamasin.
                     _ra_bosh = (resp.headers.get("Retry-After")
                                 or resp.headers.get("retry-after"))
+                    if not _ra_bosh:
+                        # Gemini sarlavha bermaydi — kutish qiymati javob
+                        # TANASIDA: "retryDelay": "41s" (jonli, 2026-09-06).
+                        _rd = re.search(r'retryDelay"?\s*:\s*"?(\d+)', resp.text or "")
+                        if _rd:
+                            _ra_bosh = _rd.group(1)
                     try:
                         _ra_sek = int(float(_ra_bosh)) if _ra_bosh else 60
                     except (TypeError, ValueError):
