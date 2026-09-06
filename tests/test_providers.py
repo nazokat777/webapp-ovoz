@@ -155,11 +155,39 @@ set_keys(gemini="gm-test", groq="gk-test")
 _log.clear()
 bot._provider_cooldown.clear()
 bot.requests.post = _post_429_keyin_ok
-txt, err = bot._chat_request({"messages": []}, label="sinov")
+# DIZAYN O'ZGARDI (2026-09-06): Retry-After QISQA (<= CHAT_SIFAT_KUTISH)
+# bo'lsa bu daqiqalik limit — eng sifatli model BIR MARTA kutib qayta
+# uriniladi (sifat > tezlik). Real uyqu o'rniga soxta: yozib olamiz.
+_uyqu = []
+_asl_uyqu = bot.time.sleep
+bot.time.sleep = lambda s: _uyqu.append(s)
+try:
+    txt, err = bot._chat_request({"messages": []}, label="sinov")
+finally:
+    bot.time.sleep = _asl_uyqu
 check("429 dan keyin natija olindi", txt == "NATIJA" and err is None, (txt, err))
-check("birinchi model bir marta sinaldi, KUTILMADI (kvota tiklanmaydi)",
-      _log.count("gemini-3.5-flash") == 1, _log)
-check("keyingi provayderga o'tdi", len(_log) >= 2, _log)
+check("birinchi model BIR MARTA kutib qayta sinaldi (2 chaqiruv), keyin o'tildi",
+      _log.count("gemini-3.5-flash") == 2, _log)
+check("kutish Retry-After ga teng (30s)", _uyqu and 30 <= _uyqu[0] <= 31, _uyqu)
+check("keyingi provayderga o'tdi", len(_log) >= 3, _log)
+
+# Retry-After SARLAVHASIZ 429 = kunlik kvota bo'lishi mumkin -> KUTILMAYDI
+def _post_429_sarlavhasiz(url, **kw):
+    _log.append(kw["json"]["model"])
+    if kw["json"]["model"] == "gemini-3.5-flash":
+        return _R(429, text="quota", headers={})
+    return _R(200, _javob("NATIJA"))
+_log.clear(); _uyqu.clear()
+bot._provider_cooldown.clear()
+bot.requests.post = _post_429_sarlavhasiz
+bot.time.sleep = lambda s: _uyqu.append(s)
+try:
+    txt, err = bot._chat_request({"messages": []}, label="sinov")
+finally:
+    bot.time.sleep = _asl_uyqu
+check("sarlavhasiz 429 -> bir marta, KUTILMADI (kvota tiklanmaydi)",
+      _log.count("gemini-3.5-flash") == 1 and not _uyqu, (_log, _uyqu))
+check("sarlavhasiz 429 da ham natija keyingi provayderdan", txt == "NATIJA")
 
 bot._provider_cooldown.clear()
 bot.requests.post = lambda url, **kw: _R(500, text="server xato")

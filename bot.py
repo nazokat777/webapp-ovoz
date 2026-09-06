@@ -465,6 +465,7 @@ def _chat_request(payload, timeout=300, label=""):
             body["reasoning_effort"] = GEMINI_FIKRLASH
         h = dict(headers)
         h["Content-Type"] = "application/json"
+        _kutildi = False      # 429 dan keyin kutib qayta urinish — bir marta
         for attempt in range(3):
             try:
                 resp = requests.post(url, headers=h, json=body, timeout=timeout)
@@ -501,9 +502,29 @@ def _chat_request(payload, timeout=300, label=""):
                 if resp.status_code == 429:
                     # Sovutishga qo'yamiz: parallel tozalashda 20 ta bo'lak
                     # bir xil tugagan kvotani QAYTA-QAYTA sinamasin.
-                    _ra = (resp.headers.get("Retry-After")
-                           or resp.headers.get("retry-after") or 60)
-                    _cooldown_belgila(nom, _ra)
+                    _ra_bosh = (resp.headers.get("Retry-After")
+                                or resp.headers.get("retry-after"))
+                    try:
+                        _ra_sek = int(float(_ra_bosh)) if _ra_bosh else 60
+                    except (TypeError, ValueError):
+                        _ra_sek = 60
+                    _cooldown_belgila(nom, _ra_sek)
+                    # 429 SHU chaqiruvda kelsa ham eng sifatli provayderni
+                    # BIR MARTA kutib qayta urinamiz. Jonli tekshiruv
+                    # (2026-09-06): oldindan-cooldown kutishi bor edi, lekin
+                    # 429 chaqiruv ichida kelib darrov qwen'ga tushdi — matn
+                    # tozalanmadi. FAQAT Retry-After sarlavhasi BOR va qisqa
+                    # bo'lsa: bu daqiqalik limit (RPM). Sarlavhasiz 429 —
+                    # kunlik kvota bo'lishi mumkin, u kutish bilan tiklanmaydi.
+                    if (i_att == 0 and not _kutildi and _ra_bosh
+                            and 0 < _ra_sek <= CHAT_SIFAT_KUTISH_MAKS):
+                        _kutildi = True
+                        logging.info("⏳ %s: %s 429 berdi, sifat uchun %ss "
+                                     "kutib qayta urinamiz", label, nom, _ra_sek)
+                        time.sleep(_ra_sek + 0.5)
+                        with _cooldown_lock:
+                            _provider_cooldown.pop(nom, None)
+                        continue
                     errors.append(nom + ": kvota tugadi (429)")
                     break
                 if resp.status_code in (500, 502, 503, 504, 520) and attempt < 2:

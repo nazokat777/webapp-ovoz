@@ -317,6 +317,28 @@ try:
           _pos and _pos[0] == "gemini-3.5-flash", _pos)
     check("kutish haqiqatan bo'ldi", any(s >= 3 for s in _uyqular), _uyqular)
 
+    # 429 CHAQIRUV ICHIDA kelsa ham — kutib o'sha provayderga qayta urinadi
+    with bot._cooldown_lock:
+        bot._provider_cooldown.pop("gemini-3.5-flash", None)
+    _holat = {"n": 0}
+    class _Javob429:
+        status_code = 429; text = ""; headers = {"Retry-After": "2"}
+        def json(self): return {}
+    def _post_429(url, headers=None, json=None, timeout=None, **kw):
+        m = (json or {}).get("model"); _pos.append(m)
+        if m == "gemini-3.5-flash" and _holat["n"] == 0:
+            _holat["n"] += 1; return _Javob429()
+        return _SoxtaJavob("x", "stop", "Toza matn. " * 8)
+    bot.requests.post = _post_429
+    _pos.clear(); _uyqular.clear()
+    out, err = bot._chat_request({"max_tokens": 100, "messages": []}, label="sinov")
+    check("chaqiruv ichida 429 -> kutib O'SHA provayderga qayta",
+          _pos == ["gemini-3.5-flash", "gemini-3.5-flash"], _pos)
+    check("qayta urinish muvaffaqiyatli, qwen'ga tushilmadi",
+          out and "Toza matn" in out and err is None, (out, err))
+    bot.requests.post = lambda url, headers=None, json=None, timeout=None, **kw: (
+        _pos.append((json or {}).get("model")), _SoxtaJavob("x", "stop", "Toza matn. " * 8))[1]
+
     bot._cooldown_belgila("gemini-3.5-flash", bot.CHAT_SIFAT_KUTISH_MAKS + 30)   # uzoq limit
     _pos.clear(); _uyqular.clear()
     bot._chat_request({"max_tokens": 100, "messages": []}, label="sinov")
