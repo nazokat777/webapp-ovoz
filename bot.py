@@ -4116,36 +4116,52 @@ def _cleanup_uzbek_transcript(text):
     return _cleanup_uzbek_transcript_chunk(text)
 
 
-def _tozalash_segment_boyicha(text):
-    """Bo'lakni VAQT BELGILARI bo'yicha segmentlarga bo'lib, har birini
-    alohida tozalaydi va belgini o'z joyiga qaytaradi.
+def _belgilarni_qayta_joylash(xom, toza):
+    """Xom matndagi [mm:ss] belgilarini TOZALANGAN matnga so'z ulushi
+    bo'yicha qaytaradi — qo'shimcha so'rovsiz, deterministik.
 
-    NEGA: model 2500 belgilik bo'lakni tozalaganda ba'zan [mm:ss]
-    belgilarini ko'chirmaydi — jonli natijada (2026-09-04) darsning
-    birinchi 6 daqiqasi belgisiz qoldi. Segment bo'yicha tozalashda belgi
-    modelga umuman berilmaydi, ya'ni yo'qotib bo'lmaydi. Qimmatroq
-    (segment soni x so'rov), shuning uchun faqat ZAXIRA yo'l sifatida —
-    belgilar yo'qolgani aniqlangandagina."""
-    qismlar = _VAQT_BELGISI_RE.split(text)
-    belgilar = _VAQT_BELGISI_RE.findall(text)
+    TARIX: avval belgilar yo'qolsa bo'lak 30 soniyalik SEGMENTLARGA bo'lib
+    qayta tozalanardi. Bu davodan battar chiqdi (2026-09-06, o'lchandi):
+    butun bo'lak tozalashda [?]=0, segment rejimida [?]=22 — kontekstsiz
+    parchada model ehtiyotkorlikdan hamma narsani shubhali deb belgiladi.
+    Jonli PDF'da 101 ta [?] (avvalgi 28 o'rniga). Model belgilarni esa
+    TEZ-TEZ tashlaydi (qwen 7 tadan 0 tasini qoldirdi), ya'ni zaxira yo'l
+    doim ishga tushardi.
+
+    Vaqt belgisi — 30 s aniqlikdagi navigatsiya, so'z-so'z aniqlik shart
+    emas. So'z ulushi bo'yicha joylash bir necha soniya xato beradi, lekin
+    matn sifatiga TEGMAYDI. Belgi eng yaqin gap chegarasiga suriladi."""
+    belgilar = _VAQT_BELGISI_RE.findall(xom)
+    if not belgilar:
+        return toza
+    qismlar = _VAQT_BELGISI_RE.split(xom)
+    xom_jami = sum(len(q.split()) for q in qismlar)
+    toza_sozlar = _VAQT_BELGISI_RE.sub("", toza).split()
+    n = len(toza_sozlar)
+    if xom_jami == 0 or n == 0:
+        return toza
+    joylar = {}
+    yigindi = len(qismlar[0].split())
+    for belgi, q in zip(belgilar, qismlar[1:]):
+        poz = int(round(yigindi / xom_jami * n))
+        # Gap chegarasiga surish: oldinga 5 so'zgacha, keyin orqaga 5 gacha
+        for j in list(range(poz, min(poz + 5, n))) + list(range(poz - 1, max(poz - 6, 0), -1)):
+            if j > 0 and toza_sozlar[j - 1][-1:] in ".!?":
+                poz = j
+                break
+        if poz < n:
+            joylar.setdefault(poz, []).append(belgi)
+        yigindi += len(q.split())
     natija = []
-    if qismlar and qismlar[0].strip():
-        natija.append(_cleanup_uzbek_transcript_chunk(qismlar[0].strip(),
-                                                     _segment_rejimi=True))
-    for belgi, qism in zip(belgilar, qismlar[1:]):
-        qism = qism.strip()
-        if not qism:
-            continue
-        toza = _cleanup_uzbek_transcript_chunk(qism, _segment_rejimi=True)
-        natija.append(belgi + " " + (toza or qism).strip())
-    return " ".join(x for x in natija if x)
+    for i, w in enumerate(toza_sozlar):
+        if i in joylar:
+            natija.extend(joylar[i])
+        natija.append(w)
+    return " ".join(natija)
 
 
-def _cleanup_uzbek_transcript_chunk(text, _segment_rejimi=False):
-    """Bitta chunk uchun cleanup.
-
-    _segment_rejimi=True — _tozalash_segment_boyicha ichidan chaqirilgan:
-    belgi tekshiruvi o'tkazilmaydi (rekursiyani to'xtatadi)."""
+def _cleanup_uzbek_transcript_chunk(text):
+    """Bitta chunk uchun cleanup."""
     if not text or not _has_any_ai_key():
         return text
 
@@ -4315,14 +4331,13 @@ def _cleanup_uzbek_transcript_chunk(text, _segment_rejimi=False):
         # matn to'liq, lekin 6 daqiqa belgisiz. Belgilarning 40% dan ko'pi
         # yo'qolsa bo'lak segment bo'yicha qayta tozalanadi (belgi modelga
         # berilmaydi, ya'ni yo'qolmaydi).
-        if not _segment_rejimi:
-            kir_b = _VAQT_BELGISI_RE.findall(text)
-            chiq_b = _VAQT_BELGISI_RE.findall(cleaned)
-            if len(kir_b) >= 2 and len(chiq_b) < len(kir_b) * 0.6:
-                logging.warning("Tozalashda vaqt belgilari yo'qoldi (%d -> %d) — "
-                                "segment bo'yicha qayta tozalanadi",
-                                len(kir_b), len(chiq_b))
-                return _tozalash_segment_boyicha(text)
+        kir_b = _VAQT_BELGISI_RE.findall(text)
+        chiq_b = _VAQT_BELGISI_RE.findall(cleaned)
+        if len(kir_b) >= 1 and len(chiq_b) < len(kir_b):
+            logging.info("Tozalashda vaqt belgilari yo'qoldi (%d -> %d) — "
+                         "so'z ulushi bo'yicha qayta joylanadi",
+                         len(kir_b), len(chiq_b))
+            cleaned = _belgilarni_qayta_joylash(text, cleaned)
         logging.info("✅ Uzbek matn tozalandi (%d -> %d belgi)", len(text), len(cleaned))
         return cleaned
     return text

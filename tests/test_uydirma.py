@@ -219,25 +219,36 @@ try:
     _chaqiruv.clear()
     natija = bot._cleanup_uzbek_transcript_chunk(kirish)
     belgilar = bot._VAQT_BELGISI_RE.findall(natija)
-    check("barcha 4 belgi saqlandi", belgilar == ["[00:00]", "[00:30]", "[01:00]", "[01:30]"], belgilar)
-    check("segment rejimi ishga tushdi (1 + 4 so'rov)", len(_chaqiruv) == 5, len(_chaqiruv))
+    check("barcha 4 belgi qaytdi", belgilar == ["[00:00]", "[00:30]", "[01:00]", "[01:30]"], belgilar)
+    # REGRESSIYA SABOG'I (2026-09-06): segment rejimi 1+4 so'rov qilib,
+    # kontekstsiz parchalarda [?] ni 28 dan 101 ga ko'tardi. Endi BITTA
+    # so'rov — belgilar so'z ulushi bo'yicha qaytariladi.
+    check("QO'SHIMCHA SO'ROV YO'Q (segment rejimi olib tashlandi)",
+          len(_chaqiruv) == 1, len(_chaqiruv))
     check("matn tozalangan (model o'zgarishi bor)", "aziz," in natija, natija[:80])
     check("tartib buzilmadi", natija.index("[00:00]") < natija.index("[01:30]"))
+    check("belgi gap chegarasida turadi",
+          " talabalar. [00:30] Nafs" in natija and " bugun. [01:00] Shayx" in natija, natija)
+    check("[?] qo'shilmadi", natija.count("[?]") == 0, natija.count("[?]"))
 
-    # Belgilar SAQLANGAN bo'lsa — qo'shimcha so'rov YO'Q
+    # Belgilar SAQLANGAN bo'lsa — matnga tegilmaydi
     def _yaxshi_model(payload, **kw):
         _chaqiruv.append(1)
         return payload["messages"][-1]["content"].split("\n\n", 1)[-1], None
     bot._chat_request = _yaxshi_model
     _chaqiruv.clear()
     natija = bot._cleanup_uzbek_transcript_chunk(kirish)
-    check("belgilar saqlansa bitta so'rov kifoya", len(_chaqiruv) == 1, len(_chaqiruv))
+    check("belgilar saqlansa natija asliday", natija.strip() == kirish.strip(), natija)
 
-    # Belgisiz matn (1 ta yoki 0 ta) — tekshiruv aralashmaydi
-    bot._chat_request = _belgisiz_model
-    _chaqiruv.clear()
-    bot._cleanup_uzbek_transcript_chunk("[00:00] Faqat bitta belgi bor bu matnda.")
-    check("bitta belgili matnda segment rejimi YO'Q", len(_chaqiruv) == 1, len(_chaqiruv))
+    # Sof funksiya: so'z ulushi va gap chegarasi
+    xom = "[00:00] Bir ikki uch. [00:30] To'rt besh olti. [01:00] Yetti sakkiz."
+    toza = "Bir, ikki, uch. To'rt, besh, olti. Yetti, sakkiz."
+    q = bot._belgilarni_qayta_joylash(xom, toza)
+    check("qayta joylash: 3 belgi", len(bot._VAQT_BELGISI_RE.findall(q)) == 3, q)
+    check("qayta joylash: gap chegaralarida",
+          "uch. [00:30] To'rt" in q and "olti. [01:00] Yetti" in q, q)
+    check("belgisiz xomda tegilmaydi", bot._belgilarni_qayta_joylash("matn", "matn") == "matn")
+    check("bo'sh tozada yiqilmaydi", bot._belgilarni_qayta_joylash(xom, "") == "")
 finally:
     bot._chat_request = _asl_chat
 
