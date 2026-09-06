@@ -297,7 +297,13 @@ _asl_att2 = bot._chat_attempts
 _asl_sleep = bot.time.sleep
 _uyqular = []
 _pos = []
-bot.time.sleep = lambda s: _uyqular.append(s)
+def _soxta_uyqu(s):
+    # Soxta uyqu: real vaqt o'tmaydi, shuning uchun cooldown'ni o'zimiz
+    # tugatamiz — aks holda "kutdik, lekin hali limitda" bo'lib qoladi.
+    _uyqular.append(s)
+    with bot._cooldown_lock:
+        bot._provider_cooldown.pop("gemini-3.5-flash", None)
+bot.time.sleep = _soxta_uyqu
 bot.requests.post = lambda url, headers=None, json=None, timeout=None, **kw: (
     _pos.append((json or {}).get("model")), _SoxtaJavob("x", "stop", "Toza matn. " * 8))[1]
 bot._chat_attempts = lambda: [
