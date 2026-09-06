@@ -2568,7 +2568,9 @@ MUXLISA_FOR_FREE = os.getenv("MUXLISA_FOR_FREE", "").strip().lower() in ("1", "t
 # darrov toza, [?] = 0. Egasining o'z ma'ruzalari uchun bu sifat farqi
 # pulga arziydi; mijozlar uchun esa Premium tarif qoladi.
 # O'chirish: MUXLISA_FOR_ADMIN=0
-MUXLISA_FOR_ADMIN = os.getenv("MUXLISA_FOR_ADMIN", "1").strip().lower() in ("1", "true", "yes")
+# SUKUT O'CHIQ (egasining qarori, 2026-09-06): "Muxlisa pullik, uni qo'shma".
+# Imkoniyat kodda qoldi — kerak bo'lsa MUXLISA_FOR_ADMIN=1 bilan yoqiladi.
+MUXLISA_FOR_ADMIN = os.getenv("MUXLISA_FOR_ADMIN", "0").strip().lower() in ("1", "true", "yes")
 
 
 def _transcribe_for_user(user_id, file_path, language="uz", progress_cb=None, failed_ranges_out=None):

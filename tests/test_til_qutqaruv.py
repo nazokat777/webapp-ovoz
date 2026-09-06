@@ -315,6 +315,8 @@ try:
     bot.MUXLISA_FOR_ADMIN = False
     _yol.clear(); bot._transcribe_for_user(777001, "/x.mp3", "uz")
     check("MUXLISA_FOR_ADMIN=0 -> admin ham Whisper", _yol == ["whisper"], _yol)
+    check("SUKUT O'CHIQ (egasi: Muxlisa pullik, qo'shma)",
+          'os.getenv("MUXLISA_FOR_ADMIN", "0")' in _m)
     # Muxlisa yiqilsa Whisper'ga tushadi — matn yo'qolmaydi
     bot.MUXLISA_FOR_ADMIN = True
     def _yiqil(f, cb=None, fr=None):
