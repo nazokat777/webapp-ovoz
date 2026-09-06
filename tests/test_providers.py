@@ -95,11 +95,15 @@ c = bot._chat_attempts()
 nomlar = [x[0] for x in c]
 # Tartib TAXMIN emas, o'lchov natijasi (gemini-3.5-flash 100%, qwen 96.6%)
 check("eng aniq model birinchi", nomlar[0] == "gemini-3.5-flash", nomlar)
-check("Gemini limitga urilsa Groq o'rnini to'ldiradi",
-      nomlar[1].startswith("groq/"), nomlar)
-check("ikkala provayder ham zanjirda ALMASHIB keladi",
-      any(x.startswith("gemini") for x in nomlar[2:])
-      and any(x.startswith("groq/") for x in nomlar[2:]), nomlar)
+# QAYTA O'LCHANDI (2026-09-06, 2819 belgilik o'zbek tozalash): flash-lite
+# [?]=8 / 90% tuzatish; qwen ko'pincha 429 "Request too large" va dialektni
+# deyarli tuzatmaydi. Shuning uchun flash-lite ikkinchi, qwen uchinchi.
+check("ikkinchi — gemini flash-lite (o'lchov: qwen'dan aniq va barqaror)",
+      nomlar[1] == "gemini-3.1-flash-lite", nomlar)
+check("Groq ham zanjirda (Gemini butunlay yiqilsa)",
+      any(x.startswith("groq/") for x in nomlar), nomlar)
+check("compound va gpt-oss YO'Q (413 / fikrlashga 8192 token — 17 s behuda)",
+      not any("compound" in x or "gpt-oss" in x for x in nomlar), nomlar)
 check("ishlamaydigan modellar YO'Q (404/503/429 o'lchandi)",
       not any(x in nomlar for x in ("gemini-2.5-pro", "gemini-3.7-flash",
                                      "gemini-pro-latest")), nomlar)

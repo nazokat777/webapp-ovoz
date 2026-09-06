@@ -384,18 +384,27 @@ def _chat_attempts():
         #   groq/compound — apostrof to'g'ri
         #   gpt-oss-120b  — apostrofni TUSHIRIB QOLDIRDI, shuning uchun oxirida
         # qwen3.6-27b ATAYLAB yo'q: u <think> fikrlashini matnga qo'shib yubordi.
-        out.append(("groq/qwen3.8-27b", "qwen/qwen3.8-27b",
-                    GROQ_CHAT_URL, _bearer(gq), 8192))
+        # TARTIB QAYTA O'LCHANDI (2026-09-06, 2819 belgilik o'zbek tozalash):
+        #   gemini-3.5-flash      5s   [?]=2  so'zlarning 93% tuzatildi
+        #   gemini-3.1-flash-lite 18s  [?]=8  90%
+        #   qwen3.8-27b           ko'pincha 429 "Request too large" (bepul
+        #                         daqiqalik token limiti bitta so'rovga
+        #                         yetmaydi); ishlaganda dialektni deyarli
+        #                         tuzatmaydi ("Asak keyin" xomligicha)
+        #   groq/compound         413 — so'rov hajmini qabul qilmaydi
+        #   gpt-oss-120b          low: 413; medium: 8192 tokenni fikrlashga
+        #                         yeb 0 so'z. Har urinish 17 s behuda.
+        # Shuning uchun flash-lite qwen'dan OLDIN, compound va gpt-oss
+        # zanjirdan olib tashlandi. Groq'ning qiymati STT (Whisper) da.
+        pass
     if gm:
         out.append(("gemini-3.1-flash-lite", "gemini-3.1-flash-lite",
                     GEMINI_CHAT_URL, _bearer(gm), 32768))
+    if gq:
+        out.append(("groq/qwen3.8-27b", "qwen/qwen3.8-27b",
+                    GROQ_CHAT_URL, _bearer(gq), 8192))
     if oa:
         out.append(("gpt-4o", "gpt-4o", OPENAI_CHAT_URL, _bearer(oa), 16000))
-    if gq:
-        out.append(("groq/compound", "groq/compound",
-                    GROQ_CHAT_URL, _bearer(gq), 8192))
-        out.append(("groq/gpt-oss-120b", "openai/gpt-oss-120b",
-                    GROQ_CHAT_URL, _bearer(gq), 8192))
     return out
 
 
