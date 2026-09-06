@@ -289,6 +289,40 @@ finally:
     bot.requests.post = _asl_post
     bot._chat_attempts = _asl_att
 
+print("[5e] TOZALASHDA SIFAT KUTISHI — Gemini qisqa limitda bo'lsa kutiladi")
+# O'lchandi (2026-09-06): gemini 60 s limitda -> qwen -> o'zbek shevasi
+# deyarli tozalanmadi (2819 -> 2821 belgi). Endi qisqa limitda kutiladi.
+_asl_post2 = bot.requests.post
+_asl_att2 = bot._chat_attempts
+_asl_sleep = bot.time.sleep
+_uyqular = []
+_pos = []
+bot.time.sleep = lambda s: _uyqular.append(s)
+bot.requests.post = lambda url, headers=None, json=None, timeout=None, **kw: (
+    _pos.append((json or {}).get("model")), _SoxtaJavob("x", "stop", "Toza matn. " * 8))[1]
+bot._chat_attempts = lambda: [
+    ("gemini-3.5-flash", "gemini-3.5-flash", "http://g", {}, 32768),
+    ("groq/qwen3.8-27b", "qwen/qwen3.8-27b", "http://q", {}, 8192)]
+try:
+    bot._cooldown_belgila("gemini-3.5-flash", 3)          # qisqa limit
+    _pos.clear(); _uyqular.clear()
+    bot._chat_request({"max_tokens": 100, "messages": []}, label="sinov")
+    check("qisqa limitda Gemini KUTILADI, qwen'ga tushilmaydi",
+          _pos and _pos[0] == "gemini-3.5-flash", _pos)
+    check("kutish haqiqatan bo'ldi", any(s >= 3 for s in _uyqular), _uyqular)
+
+    bot._cooldown_belgila("gemini-3.5-flash", bot.CHAT_SIFAT_KUTISH_MAKS + 30)   # uzoq limit
+    _pos.clear(); _uyqular.clear()
+    bot._chat_request({"max_tokens": 100, "messages": []}, label="sinov")
+    check("uzoq limitda kutilmaydi -> qwen", _pos == ["qwen/qwen3.8-27b"], _pos)
+    check("uzoq limitda uyqu yo'q", _uyqular == [], _uyqular)
+finally:
+    with bot._cooldown_lock:
+        bot._provider_cooldown.pop("gemini-3.5-flash", None)
+    bot.requests.post = _asl_post2
+    bot._chat_attempts = _asl_att2
+    bot.time.sleep = _asl_sleep
+
 print("[5d] ADMIN UCHUN MUXLISA — o'zbek nutqda eng aniq STT")
 # O'lchandi (2026-09-06): Whisper xom "Asak keyn, alloh tamamga qadan bosa
 # alat"; Muxlisa xom "Alloh subhanahu va taoloning huzuriga qanday kirishga

@@ -431,8 +431,20 @@ def _chat_request(payload, timeout=300, label=""):
                       "OPENAI_API_KEY yoki GROQ_API_KEY sozlang")
     errors = []
     backoffs = [2, 5, 12]
-    for nom, model, url, headers, max_out in attempts:
+    for i_att, (nom, model, url, headers, max_out) in enumerate(attempts):
         _qoldi = _cooldown_qoldi(nom)
+        # SIFAT KUTISHI (STT'dagi bilan bir xil mantiq). O'lchandi
+        # (2026-09-06): gemini-3.5-flash 60 s limitda -> qwen'ga tushdi ->
+        # o'zbek shevasi DEYARLI TOZALANMADI ("Asak keyin, Alloh tamamga
+        # qadan bosa alat" xomligicha qoldi, 2819 -> 2821 belgi). Gemini
+        # esa o'sha matnni "Alloh subhanahu va taoloning huzuriga qanday
+        # kirishga umid qilsinki" qilgan edi. Eng sifatli model qisqa
+        # limitda bo'lsa KUTAMIZ — sifat > tezlik (egasining talabi).
+        if _qoldi and i_att == 0 and 0 < _qoldi <= CHAT_SIFAT_KUTISH_MAKS:
+            logging.info("⏳ %s: %s limitda, sifat uchun %ss kutamiz",
+                         label, nom, _qoldi)
+            time.sleep(_qoldi + 0.5)
+            _qoldi = _cooldown_qoldi(nom)
         if _qoldi:
             errors.append(nom + ": limitda (" + str(_qoldi) + "s qoldi)")
             continue
@@ -3264,6 +3276,10 @@ STT_QUALITY_ROUNDS = max(1, int(os.getenv("STT_QUALITY_ROUNDS", "3")))
 # foydalanuvchi "sifati juda yomon" dedi. 5-25 soniya kutish arzon,
 # yo'qolgan sifat esa qaytmaydi. Foydalanuvchi talabi: sifat > tezlik.
 STT_SIFAT_KUTISH_MAKS = max(0, int(os.getenv("STT_SIFAT_KUTISH", "25")))
+# Matn modeli (tozalash/tarjima) uchun xuddi shu: Gemini'ning odatiy
+# retry-after'i 60 s — shuncha kutish o'zbek shevasida tozalanmagan matn
+# olishdan yaxshi. Uzoqroq limit (kvota tugashi) da kutilmaydi.
+CHAT_SIFAT_KUTISH_MAKS = max(0, int(os.getenv("CHAT_SIFAT_KUTISH", "65")))
 
 
 def _sifat_uchun_kutiladimi(provayder_indeksi, cooldown_qoldi):
