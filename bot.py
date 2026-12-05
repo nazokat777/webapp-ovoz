@@ -19,6 +19,7 @@ import re
 import html
 import hmac
 import hashlib
+import difflib
 import urllib.parse
 import asyncio
 import threading
@@ -229,6 +230,24 @@ GROQ_STT_URL    = "https://api.groq.com/openai/v1/audio/transcriptions"
 # Gemini fikrlash chuqurligi: "" (sukut, o'zgarishsiz) | "low" | "medium".
 # O'lchandi: low = 3x kam token, 46s -> 15s; sifat solishtiruvi alohida.
 GEMINI_FIKRLASH = os.getenv("GEMINI_FIKRLASH", "").strip().lower()
+
+# ── GEMINI AUDIO STT (o'zbek nutq uchun birinchi tanlov) ─────────────────
+# O'LCHANDI (2026-12-05, egasining o'z ma'ruzasi, bir xil 180 s bo'lak):
+#   groq whisper-large-v3 : "qimani bunna alipkin, buni GPT-gi ber varib,
+#                            sadache yogur ber disa, u tezraq veri"
+#   gemini-3.8-flash      : "Chunki man buni olib, keyin buni GPT ga
+#                            berivorib, zadachaga o'girib bersam, u tezroq
+#                            qilib beradi" — sheva ham to'g'ri o'qildi
+#   gemini-3.5-flash      : fikrlashini ("the user wants...") matnga qo'shdi
+#   gemini-3.5-flash-lite : yaxshi, lekin [?]=18
+#   gemini-4-*, 3.1-pro   : bepul tarifda 429 (kvota 0) — ishlatib bo'lmaydi
+# Whisper zanjirda ZAXIRA bo'lib qoladi: Gemini limitda/xatoda bo'lsa.
+# O'chirish: GEMINI_STT=0. Model: GEMINI_STT_MODEL.
+GEMINI_STT_YOQ = os.getenv("GEMINI_STT", "1").strip().lower() not in ("0", "false", "no", "off")
+GEMINI_STT_MODEL = os.getenv("GEMINI_STT_MODEL", "gemini-3.8-flash").strip()
+# Gemini shuncha so'z/soniyadan kam qaytarsa, Whisper bilan solishtiriladi
+# (jim parcha bo'lishi ham, Gemini qismni tashlab ketgani ham mumkin).
+GEMINI_STT_KAM_SOZ_SEK = 0.35
 GEMINI_CHAT_URL = ("https://generativelanguage.googleapis.com"
                    "/v1beta/openai/chat/completions")
 
@@ -317,7 +336,13 @@ def _stt_attempts():
     """
     oa = _ensure_openai_key()
     gq = _ensure_groq_key()
+    gm = _ensure_gemini_key()
     out = []
+    # 0) Gemini audio — FAQAT o'zbek nutq uchun (langs={"uz"}): o'lchov shu
+    #    tilda o'tkazilgan. Boshqa tillarda chunk loop uni o'tkazib yuboradi.
+    if gm and GEMINI_STT_YOQ:
+        out.append(("gemini-audio/" + GEMINI_STT_MODEL, "gemini_audio",
+                    GEMINI_STT_MODEL, GEMINI_CHAT_URL, _bearer(gm), False, {"uz"}))
     if oa:
         out.append(("gpt-audio", "chat_audio", "gpt-audio",
                     OPENAI_CHAT_URL, _bearer(oa), False, WHISPER_SUPPORTED_LANGS))
@@ -3252,7 +3277,9 @@ def transcribe_unified(file_path, progress_cb=None, language="uz", failed_ranges
                         "yoki OPENAI_API_KEY qo'shing.")
 
     # 1) STT — progress_cb ni transcribe_whisper'ga uzatamiz
-    text = transcribe_whisper(file_path, language, progress_cb, failed_ranges_out) or ""
+    manba = {}
+    text = transcribe_whisper(file_path, language, progress_cb, failed_ranges_out,
+                              manba_out=manba) or ""
 
     # 1b) TIL QUTQARUVI. Foydalanuvchi bot tilini ruscha qilib qo'yib
     # o'zbekcha audio yuborsa, Whisper language=ru bilan nutqni tovushiga
@@ -3265,7 +3292,9 @@ def transcribe_unified(file_path, progress_cb=None, language="uz", failed_ranges
         logging.warning("🔁 TIL QUTQARUVI: language=ru natijasi fonetik "
                         "o'zbekka o'xshaydi — uz bilan qayta o'qilmoqda")
         qayta_failed = []
-        qayta = transcribe_whisper(file_path, "uz", progress_cb, qayta_failed) or ""
+        manba = {}
+        qayta = transcribe_whisper(file_path, "uz", progress_cb, qayta_failed,
+                                   manba_out=manba) or ""
         if qayta.strip():
             text, language = qayta, "uz"
             if failed_ranges_out is not None:
@@ -3281,7 +3310,18 @@ def transcribe_unified(file_path, progress_cb=None, language="uz", failed_ranges
             logging.info("🧹 Matn o'zbekcha chiqdi (so'ralgan: %s) — o'zbek "
                          "tozalash qo'llanadi", language)
             language = "uz"
-        text = _cleanup_uzbek_transcript(text)
+        # Gemini audio o'qigan matn LLM tozalashdan O'TKAZILMAYDI. Saboq
+        # (2026-09-06, Muxlisa): toza matnni "tozalash" so'z yo'qotdi
+        # (367->347) va [?] qo'shdi — ya'ni faqat zarar. Gemini matni
+        # allaqachon to'g'ri imloda. Aralash bo'lsa (Whisper zaxirasi ko'p
+        # ishlagan) — tozalash odatdagidek.
+        _g, _j = manba.get("gemini", 0), manba.get("jami", 0)
+        if _j and _g / _j >= 0.8:
+            logging.info("🧹 Matnning %d/%d bo'lagi Gemini audio'dan — LLM "
+                         "tozalash o'tkazib yuborildi (toza matnga zarar)", _g, _j)
+        else:
+            text = _cleanup_uzbek_transcript(text)
+    _oz_rivoj_qayd_et(text, language, manba)
 
     # 3) YAKUNIY xavfsizlik: takrorlarni yana tozalash (lekin matnni saqlab)
     if text:
@@ -3825,6 +3865,13 @@ def yakuniy_tozalash(matn):
     matn = _strip_whisper_boilerplate(matn)
     matn = _yonma_yon_takror_gaplarni_yig(matn)
     matn = _yolgiz_vaqt_belgilarini_olib_tashla(matn)
+    # O'rganilgan va egasi o'rgatgan imlo tuzatishlari — faqat o'zbek matnga
+    # (ruscha/inglizcha matnda "maruza" kabi kalit tasodifan mos kelmasin).
+    try:
+        if detect_text_lang(matn) == "uz":
+            matn = _lugat_qolla(matn)
+    except Exception as e:
+        logging.warning("Lug'at qo'llanmadi: %s", e)
     return matn
 
 
@@ -4401,6 +4448,11 @@ def _cleanup_uzbek_transcript_chunk(text):
                          "so'z ulushi bo'yicha qayta joylanadi",
                          len(kir_b), len(chiq_b))
             cleaned = _belgilarni_qayta_joylash(text, cleaned)
+        # O'Z-O'ZINI RIVOJLANTIRISH: tozalovchi model nima tuzatganini sanaymiz.
+        try:
+            _lugat_organ(text, cleaned)
+        except Exception as e:
+            logging.warning("Lug'at o'rganishda xato: %s", e)
         logging.info("✅ Uzbek matn tozalandi (%d -> %d belgi)", len(text), len(cleaned))
         return cleaned
     return text
@@ -4460,6 +4512,116 @@ def _get_whisper_prompt(source_lang):
         return uz_prompt
 
     return prompts.get(source_lang, uz_prompt)
+
+
+_GEMINI_STT_PROMPT = (
+    "Bu o'zbek tilidagi ma'ruza audiosi. Uni SO'ZMA-SO'Z, o'zbek lotin "
+    "alifbosida (o', g', sh, ch) yozib bering. Ma'ruzachining o'z so'zlari va "
+    "shevasini saqlang. Qisqartirmang, xulosa qilmang, tarjima qilmang, izoh "
+    "qo'shmang. Qur'on oyatlari, hadis va arabcha iqtiboslarni eshitilganidek "
+    "lotin harflarida yozing, yoddan to'g'rilamang. Aniq eshitilmagan so'zdan "
+    "keyin [?] qo'ying. Faqat matnni qaytaring.")
+
+# Model ba'zan fikrlashini yoki kirish gapini matnga qo'shadi — o'lchandi:
+# gemini-3.5-flash "the user wants an exact word-for-word transcription..."
+_GEMINI_META_RE = re.compile(
+    r"\b(the user|word[- ]for[- ]word|transcription of|here is|here's|"
+    r"i will|i'll|audio clip|as requested|quyidagi transkripsiya)\b", re.I)
+
+
+def _gemini_matn_yaroqsizmi(text):
+    """Gemini audio natijasi foydalanuvchiga berib bo'lmaydigan holatdami."""
+    if not text or not text.strip():
+        return "bo'sh"
+    bosh = text[:400]
+    if _GEMINI_META_RE.search(bosh):
+        return "meta-matn (model fikrlashi aralashgan)"
+    if detect_text_lang(text) == "en":
+        return "inglizcha chiqdi"
+    return None
+
+
+def _audio_oynani_kes(chunk_path, bosh_sec, oxir_sec):
+    """Bo'lakdan [bosh_sec, oxir_sec) oynasini alohida faylga kesadi.
+
+    NEGA: bo'laklar 30 s ustma-ust o'qiladi. Whisper segment vaqtlari bilan
+    ulash joyini kesadi, Gemini esa segment bermaydi — ustma-ust qismni
+    audio darajasida olib tashlamasak, ulash joyida matn IKKI MARTA chiqadi.
+    Kesib bo'lmasa asl yo'l qaytadi (matn yo'qolishidan takror yaxshi)."""
+    if not bosh_sec and oxir_sec is None:
+        return chunk_path, None
+    tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
+    tmp.close()
+    cmd = ["ffmpeg", "-y", "-v", "error", "-ss", str(bosh_sec or 0), "-i", chunk_path]
+    if oxir_sec is not None:
+        cmd += ["-t", str(max(1.0, oxir_sec - (bosh_sec or 0)))]
+    cmd += ["-c", "copy", tmp.name]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, timeout=60)
+        if os.path.getsize(tmp.name) > 1024:
+            return tmp.name, tmp.name
+    except Exception as e:
+        logging.warning("Gemini uchun audio oynani kesib bo'lmadi: %s", e)
+    try:
+        os.remove(tmp.name)
+    except OSError:
+        pass
+    return chunk_path, None
+
+
+def _try_transcribe_gemini_audio(chunk_path, model, url, headers,
+                                 chunk_offset_sec=0, bosh_kesim_sec=0,
+                                 oxir_kesim_sec=None):
+    """Bo'lakni Gemini'ga AUDIO sifatida berib o'zbekcha matn oladi.
+    Returns: (text yoki None, error yoki None). 429 -> "RATE_LIMIT:<sek>"."""
+    yol, vaqtinchalik = _audio_oynani_kes(chunk_path, bosh_kesim_sec, oxir_kesim_sec)
+    try:
+        with open(yol, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode()
+    except Exception as e:
+        return None, "Audio o'qib bo'lmadi: " + str(e)[:80]
+    finally:
+        if vaqtinchalik:
+            try:
+                os.remove(vaqtinchalik)
+            except OSError:
+                pass
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": _GEMINI_STT_PROMPT},
+            {"type": "input_audio", "input_audio": {"data": b64, "format": "mp3"}}]}],
+        "max_tokens": 16000,
+        "temperature": 0.0,
+        # O'lchandi: "low" bilan toza matn; to'liq fikrlash tokenlarni yeb
+        # javobni bo'sh qoldirdi (3.8-flash, 27 s, 0 so'z).
+        "reasoning_effort": "low",
+    }
+    h = dict(headers)
+    h["Content-Type"] = "application/json"
+    try:
+        resp = requests.post(url, headers=h, json=body, timeout=300)
+    except Exception as e:
+        return None, "Gemini audio: " + str(e)[:100]
+    if resp.status_code == 429:
+        _rd = re.search(r'retryDelay"?\s*:\s*"?(\d+)', resp.text or "")
+        return None, "RATE_LIMIT:" + (_rd.group(1) if _rd else "60")
+    if resp.status_code != 200:
+        return None, "Gemini audio HTTP %d %s" % (resp.status_code, (resp.text or "")[:80])
+    try:
+        ch = resp.json()["choices"][0]
+        text = (ch.get("message") or {}).get("content") or ""
+    except Exception as e:
+        return None, "Gemini audio javob shakli buzuq: " + str(e)[:60]
+    if ch.get("finish_reason") == "length":
+        return None, "Gemini audio javobi kesildi"
+    text = _strip_think(text).strip().strip("`").strip()
+    sabab = _gemini_matn_yaroqsizmi(text)
+    if sabab:
+        return None, "Gemini audio: " + sabab
+    boshlanish = int(chunk_offset_sec + (bosh_kesim_sec or 0))
+    belgi = "[%02d:%02d]" % (boshlanish // 60, boshlanish % 60)
+    return _clean_whisper_hallucination(belgi + " " + text), None
 
 
 def _try_transcribe_audio_chat(chunk_path, source_lang, headers):
@@ -5027,7 +5189,8 @@ def _rescue_split(chunk_path, parts=3):
     return out
 
 
-def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_out=None):
+def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_out=None,
+                       manba_out=None):
     """OpenAI Whisper API orqali audio'ni matnga aylantirish.
     HAR DOIM avval optimallashtirish (64kbps mono MP3) qilinadi — bu Whisper
     25 MB limitiga moslashish va arzonroq tarmoq trafigi uchun.
@@ -5087,10 +5250,33 @@ def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_o
                         logging.info("🌐 Manba tili: o'zbek (yozuv=%s)",
                                      "arab" if _arab else "lotin")
                     else:
-                        source_lang = _pdet
-                        logging.info("🌐 Manba tili aniqlandi: %s — "
-                                     "to'g'ridan-to'g'ri shu tilda o'qiladi",
-                                     _pdet)
+                        # AVTO-ANIQLASHGA KO'R-KO'RONA ISHONILMAYDI. Jonli
+                        # sinov (2026-12-05): o'zbek shevasi (ichida
+                        # "zadacha", "OneNote") Whisper avto rejimida "ru"
+                        # chiqdi -> til almashdi -> Gemini o'tkazib
+                        # yuborildi -> Whisper TO'QILGAN ravon ruscha yozdi
+                        # ("Я очень рада, что я смогла..."). Foydalanuvchi
+                        # o'zbekni TANLAGAN — boshqa tilga faqat Whisper'ning
+                        # o'z ishonchi buni aniq tasdiqlasa o'tiladi.
+                        _pchunk = chunks_to_process[len(chunks_to_process) // 3]
+                        _o_det = _til_ishonch_olchov(_pchunk, _pdet, _pm, _purl, _phdr)
+                        _o_uz = _til_ishonch_olchov(_pchunk, "uz", _pm, _purl, _phdr)
+                        if not _o_det or not _o_uz:
+                            logging.info("🌐 Avto-aniqlash %s dedi, ishonch o'lchanmadi — "
+                                         "so'ralgan o'zbek tili qoldi", _pdet)
+                        elif _til_tanlash(_pdet, _o_det, _o_uz) == "uz":
+                            logging.info("🌐 Avto-aniqlash %s dedi, lekin uz ishonchliroq "
+                                         "(%s: %.2f/%.2f vs uz: %.2f/%.2f) — o'zbek qoldi",
+                                         _pdet, _pdet, _o_det[0], _o_det[1],
+                                         _o_uz[0], _o_uz[1])
+                        elif _o_det[0] >= _o_uz[0] + TIL_PROBE_LOGPROB_FARQI:
+                            source_lang = _pdet
+                            logging.info("🌐 Manba tili aniqlandi: %s (ishonch tasdiqladi: "
+                                         "%.2f vs uz %.2f) — shu tilda o'qiladi",
+                                         _pdet, _o_det[0], _o_uz[0])
+                        else:
+                            logging.info("🌐 %s va uz ishonchi yaqin — so'ralgan o'zbek "
+                                         "tili qoldi", _pdet)
             except Exception as _e:
                 logging.warning("Til aniqlash o'tkazib yuborildi: %s", _e)
 
@@ -5142,6 +5328,7 @@ def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_o
     # === [PARALLEL] 4 ta bo'lak bir vaqtda Whisper'ga yuboriladi (tezlik 4x) ===
     from concurrent.futures import ThreadPoolExecutor, as_completed
     chunk_results = {}   # {idx: chunk_text}
+    chunk_manba = {}     # {idx: "gemini" | "whisper"} — tozalash va statistika uchun
     completed = {"count": 0}
     completed_lock = threading.Lock()
 
@@ -5192,10 +5379,29 @@ def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_o
         def _is_good(text):
             return bool(text) and len(text) >= 20 and not _is_junk(text)
 
-        attempts = _stt_attempts()
+        # Til bo'yicha filtr: Gemini audio faqat o'lchangan tilda (uz).
+        # Filtr ro'yxatning O'ZIDA — shunda "sifat kutishi" (indeks 0) shu
+        # til uchun haqiqatan eng yaxshi provayderga tegishli bo'ladi.
+        attempts = [a for a in _stt_attempts()
+                    if a[1] != "gemini_audio" or source_lang in a[6]]
         if not attempts:
             return idx, None, ("birorta AI kaliti sozlanmagan "
                                "(OPENAI_API_KEY yoki GROQ_API_KEY kerak)")
+        # Gemini kam so'z qaytarganda shu yerda saqlanadi va Whisper bilan
+        # solishtiriladi — jim parcha ham, Gemini parchani TASHLAB ketgani
+        # ham bo'lishi mumkin. Matn yo'qolishi takrordan yomonroq.
+        gemini_kam = None
+        # Oyna HAQIQIY davomiylikdan: qisqa audio va oxirgi kalta bo'lakda
+        # nominal 210 s olinsa, yetarli javob ham "kam" sanalib Whisper
+        # ortiqcha chaqirilardi (sinov ushladi: 60 s audio, 64 so'z).
+        try:
+            _haqiqiy = float(get_duration(chunk_path) or 0)
+        except Exception:
+            _haqiqiy = 0
+        if _haqiqiy <= 0:
+            _haqiqiy = WHISPER_CHUNK_SECONDS + WHISPER_CHUNK_OVERLAP
+        _oxir = min(oxir_kesim_sec, _haqiqiy) if oxir_kesim_sec is not None else _haqiqiy
+        _oyna_sek = max(1.0, _oxir - (bosh_kesim_sec or 0))
 
         clean_candidates, errors = [], []
         # Butun provayder zanjiri BIR NECHA MARTA takrorlanadi: vaqtinchalik
@@ -5219,7 +5425,23 @@ def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_o
                 if _qoldi:
                     errors.append(nom + ": limitda (" + str(_qoldi) + "s qoldi)")
                     continue
-                if kind == "chat_audio":
+                if kind == "gemini_audio":
+                    if gemini_kam is not None:
+                        continue      # bu bo'lakda Gemini allaqachon javob bergan
+                    text, err = _try_transcribe_gemini_audio(
+                        chunk_path, model, a_url, a_headers,
+                        chunk_offset_sec=chunk_offset_sec,
+                        bosh_kesim_sec=bosh_kesim_sec, oxir_kesim_sec=oxir_kesim_sec)
+                    if _is_good(text):
+                        _soz = len(_VAQT_BELGISI_RE.sub("", text).split())
+                        if _soz < _oyna_sek * GEMINI_STT_KAM_SOZ_SEK:
+                            logging.info("Bo'lak %s/%s: Gemini kam so'z (%d) — "
+                                         "Whisper bilan solishtiriladi", idx, total, _soz)
+                            gemini_kam = text
+                            continue
+                        chunk_manba[idx] = "gemini"
+                        return idx, text, None
+                elif kind == "chat_audio":
                     text, err = _try_transcribe_audio_chat(chunk_path, source_lang,
                                                            a_headers)
                 else:
@@ -5229,9 +5451,20 @@ def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_o
                         supported_langs=a_langs,
                         bosh_kesim_sec=bosh_kesim_sec, oxir_kesim_sec=oxir_kesim_sec)
                 if _is_good(text):
+                    if gemini_kam is not None:
+                        # Whisper 2 barobar ko'p topsa — Gemini parcha tashlagan
+                        _g = len(_VAQT_BELGISI_RE.sub("", gemini_kam).split())
+                        _w = len(_VAQT_BELGISI_RE.sub("", text).split())
+                        if _w < 2 * _g:
+                            chunk_manba[idx] = "gemini"
+                            return idx, gemini_kam, None
+                        logging.warning("Bo'lak %s/%s: Gemini %d so'z, Whisper %d — "
+                                        "Gemini parchani tashlagan, Whisper olindi",
+                                        idx, total, _g, _w)
                     if clean_candidates or errors:
                         logging.info("Bo'lak %s/%s %s bilan olindi (%s-tur)",
                                      idx, total, nom, rnd)
+                    chunk_manba[idx] = "whisper"
                     return idx, text, None
                 if text and not _is_junk(text):
                     clean_candidates.append(text)
@@ -5264,7 +5497,12 @@ def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_o
                                     "%ss kutib qayta urinamiz...", idx, total, rnd, wait)
                 time.sleep(wait)
 
-        # Turlar tugadi. Toza (lekin qisqa) natija bo'lsa — u yetkaziladi.
+        # Turlar tugadi. Gemini kam so'zli javobi bor-u Whisper yiqilgan bo'lsa —
+        # Gemini'niki yetkaziladi (hech narsadan yaxshi).
+        if gemini_kam is not None:
+            chunk_manba[idx] = "gemini"
+            return idx, gemini_kam, None
+        # Toza (lekin qisqa) natija bo'lsa — u yetkaziladi.
         if clean_candidates:
             best = max(clean_candidates, key=len)
             logging.warning("Bo'lak %s/%s: qisqa, lekin TOZA natija yetkazildi",
@@ -5406,6 +5644,9 @@ def transcribe_whisper(file_path, source_lang, progress_cb=None, failed_ranges_o
     if failed_chunks:
         logging.warning(f"⚠️ {len(failed_chunks)}/{total} bo'lak yo'qoldi, lekin {len(results)} bo'lak yetkazildi")
 
+    if manba_out is not None:
+        manba_out["gemini"] = sum(1 for k in chunk_results if chunk_manba.get(k) == "gemini")
+        manba_out["jami"] = len([k for k in chunk_results if chunk_results.get(k)])
     final_text = "\n\n".join(results)
     return _clean_whisper_hallucination(final_text)
 
@@ -9563,6 +9804,359 @@ def zaxira_oqimini_boshla():
 # === [/AVTOMATIK KUNLIK ZAXIRA] =========================================
 
 
+# === [O'Z-O'ZINI RIVOJLANTIRISH] ========================================
+# Egasining talabi (2026-12-05): "bunga o'zini o'zi rivojlantiruvchi funksiya
+# qo'sh". Bot KODINI o'zi o'zgartirmaydi — nazoratsiz o'zini qayta yozadigan
+# dastur xavfli. Buning o'rniga u TAJRIBADAN o'rganadi va egasiga hisobot
+# beradi:
+#   1. O'rganuvchi lug'at — eng yaxshi model imloni tuzatganda (Whisper xom
+#      matni -> tozalangan matn) "xato -> to'g'ri" juftlarini sanaydi. Bir
+#      xil juft LUGAT_ORGANISH_CHEGARA marta, boshqa variantsiz uchrasa —
+#      lug'atga kiradi va keyin HAR DOIM qo'llanadi (model limitda bo'lsa ham).
+#   2. /tuzat xato => to'g'ri — egasi bir marta o'rgatadi, bot abadiy eslaydi.
+#   3. Haftalik hisobot — nechta ish, qaysi model o'qigan, qaysi so'zlarni
+#      tushunmayapti ([?]), lug'at qanchaga o'sdi, va YANGI AI MODELLAR chiqsa
+#      — ro'yxatini ko'rsatadi (o'zi almashtirmaydi: model tanlovi o'lchov
+#      bilan qilinadi, egasining qarori).
+# Hammasi /data/oz_rivoj.json da — qayta deploy'da yo'qolmaydi.
+LUGAT_ORGANISH_CHEGARA = max(2, int(os.getenv("LUGAT_ORGANISH_CHEGARA", "3")))
+OZ_RIVOJ_HISOBOT_KUN = max(1, int(os.getenv("OZ_RIVOJ_HISOBOT_KUN", "7")))
+OZ_RIVOJ_TEKSHIRUV_SEK = 6 * 3600
+_oz_rivoj_lock = threading.Lock()
+_oz_rivoj_kesh = {"d": None}
+_HARF = r"[^\W\d_]|['‘’ʻ`]"
+_SOZ_TOZA_RE = re.compile(r"^[\"'«(\[]+|[\"'».,!?;:)\]…]+$")
+
+
+def _oz_rivoj_fayli():
+    return os.path.join(os.path.dirname(os.path.abspath(DATA_FILE)), "oz_rivoj.json")
+
+
+def _oz_rivoj_boshlangich():
+    return {"lugat": {}, "nomzod": {}, "modellar": [],
+            "hisobot_sana": "", "stat": _oz_rivoj_bosh_stat()}
+
+
+def _oz_rivoj_bosh_stat():
+    return {"ish": 0, "soz": 0, "savol": 0, "gemini_bolak": 0, "jami_bolak": 0,
+            "savol_sozlar": {}, "organildi": []}
+
+
+def _oz_rivoj_yukla():
+    """Xotiradagi nusxa; birinchi chaqiruvda fayldan o'qiladi."""
+    if _oz_rivoj_kesh["d"] is None:
+        d = _oz_rivoj_boshlangich()
+        try:
+            with open(_oz_rivoj_fayli(), "r", encoding="utf-8") as f:
+                yuklangan = json.load(f)
+            if isinstance(yuklangan, dict):
+                d.update(yuklangan)
+                d["stat"] = dict(_oz_rivoj_bosh_stat(), **(d.get("stat") or {}))
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            logging.warning("oz_rivoj.json o'qilmadi (yangidan boshlanadi): %s", e)
+        _oz_rivoj_kesh["d"] = d
+    return _oz_rivoj_kesh["d"]
+
+
+def _oz_rivoj_saqla():
+    """Atomik yozish — yarim yozilgan fayl lug'atni buzmasin."""
+    d = _oz_rivoj_kesh["d"]
+    if d is None:
+        return
+    yol = _oz_rivoj_fayli()
+    try:
+        tmp = yol + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, yol)
+    except Exception as e:
+        logging.warning("oz_rivoj.json saqlanmadi: %s", e)
+
+
+def _soz_norm(w):
+    w = _SOZ_TOZA_RE.sub("", w or "").lower()
+    return w.replace("‘", "'").replace("’", "'").replace("ʻ", "'").replace("`", "'")
+
+
+def _lugat_juft_yaroqlimi(x, y):
+    """O'rganishga arziydigan juftmi: imlo tuzatishi bo'lsin, so'z ALMASHTIRISH
+    emas (aks holda model bir marta "qayta yozgan" joy lug'atga kirib, keyin
+    hamma matnda ustozning so'zini o'zgartirardi)."""
+    if not x or not y or x == y or len(x) < 4 or "[?]" in y or "?" in y:
+        return False
+    if not re.fullmatch(r"(?:%s)+" % _HARF, x) or not re.fullmatch(r"(?:%s)+" % _HARF, y):
+        return False
+    return difflib.SequenceMatcher(None, x, y).ratio() >= 0.6
+
+
+def _lugat_organ(xom, toza):
+    """Xom (Whisper) va tozalangan matndan 1-ga-1 imlo tuzatishlarini sanaydi;
+    chegaradan o'tgan, raqobatchisiz juftni lug'atga ko'taradi."""
+    if not xom or not toza:
+        return []
+    a = _VAQT_BELGISI_RE.sub(" ", xom).split()
+    b = _VAQT_BELGISI_RE.sub(" ", toza).split()
+    sm = difflib.SequenceMatcher(None, [_soz_norm(w) for w in a],
+                                 [_soz_norm(w) for w in b], autojunk=False)
+    yangilar = []
+    with _oz_rivoj_lock:
+        d = _oz_rivoj_yukla()
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag != "replace" or i2 - i1 != 1 or j2 - j1 != 1:
+                continue
+            x, y = _soz_norm(a[i1]), _soz_norm(b[j1])
+            if not _lugat_juft_yaroqlimi(x, y):
+                continue
+            n = d["nomzod"].setdefault(x, {})
+            n[y] = n.get(y, 0) + 1
+            mavjud = d["lugat"].get(x)
+            if mavjud and mavjud.get("manba") == "qo'lda":
+                continue      # egasining so'zi — avtomat ustidan yozmaydi
+            raqobat = sum(v for k, v in n.items() if k != y)
+            if n[y] >= LUGAT_ORGANISH_CHEGARA and raqobat == 0 and not mavjud:
+                d["lugat"][x] = {"togri": y, "manba": "o'rganilgan",
+                                 "soni": n[y], "sana": bugungi_kun()}
+                d["stat"]["organildi"].append("%s → %s" % (x, y))
+                yangilar.append((x, y))
+            elif mavjud and mavjud.get("togri") != y and raqobat > 0:
+                # Ziddiyat paydo bo'ldi — avtomatik o'rganilgan yozuv olinadi
+                del d["lugat"][x]
+        if len(d["nomzod"]) > 5000:
+            for k in sorted(d["nomzod"], key=lambda k: sum(d["nomzod"][k].values()))[:1000]:
+                d["nomzod"].pop(k, None)
+        _oz_rivoj_saqla()
+    for x, y in yangilar:
+        logging.info("📚 Lug'at o'rgandi: %s → %s", x, y)
+    return yangilar
+
+
+def _lugat_qolla(matn):
+    """Lug'atdagi tuzatishlarni BUTUN SO'Z bo'yicha qo'llaydi, bosh harfni saqlab."""
+    d = _oz_rivoj_yukla()
+    lugat = d.get("lugat") or {}
+    if not matn or not lugat:
+        return matn
+    kalitlar = sorted(lugat, key=len, reverse=True)
+    naqsh = re.compile(r"(?<![\w'‘’ʻ`])(" + "|".join(re.escape(k) for k in kalitlar)
+                       + r")(?![\w'‘’ʻ`])", re.IGNORECASE)
+
+    def _almash(m):
+        asl = m.group(1)
+        togri = (lugat.get(_soz_norm(asl)) or {}).get("togri")
+        if not togri:
+            return asl
+        if asl.isupper() and len(asl) > 1:
+            return togri.upper()
+        if asl[:1].isupper():
+            return togri[:1].upper() + togri[1:]
+        return togri
+    return naqsh.sub(_almash, matn)
+
+
+def _oz_rivoj_qayd_et(text, language, manba=None):
+    """Har bir ish natijasini haftalik statistikaga qo'shadi."""
+    if not text:
+        return
+    try:
+        with _oz_rivoj_lock:
+            st = _oz_rivoj_yukla()["stat"]
+            st["ish"] += 1
+            st["soz"] += len(_VAQT_BELGISI_RE.sub(" ", text).split())
+            st["savol"] += text.count("[?]")
+            if manba:
+                st["gemini_bolak"] += int(manba.get("gemini", 0))
+                st["jami_bolak"] += int(manba.get("jami", 0))
+            for w in re.findall(r"(\S+?)\[\?\]", text):
+                w = _soz_norm(w)
+                if len(w) >= 3:
+                    st["savol_sozlar"][w] = st["savol_sozlar"].get(w, 0) + 1
+            if len(st["savol_sozlar"]) > 2000:
+                st["savol_sozlar"] = dict(sorted(st["savol_sozlar"].items(),
+                                                 key=lambda kv: -kv[1])[:1000])
+            _oz_rivoj_saqla()
+    except Exception as e:
+        logging.warning("O'z-rivoj statistikasi yozilmadi: %s", e)
+
+
+_MODEL_SHOVQIN = ("embedding", "image", "tts", "live", "native-audio", "robotics",
+                  "computer", "guard", "orpheus", "allam", "banana", "-preview-0")
+
+
+def _modellarni_tekshir():
+    """Gemini va Groq'dagi hozirgi modellar ro'yxatini oladi, saqlanganiga
+    solishtirib YANGILARINI qaytaradi. Birinchi marta hech narsani "yangi"
+    demaydi — faqat ro'yxatni eslab qoladi."""
+    topildi = []
+    ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    manbalar = []
+    gm, gq = _ensure_gemini_key(), _ensure_groq_key()
+    if gm:
+        manbalar.append(("gemini", GEMINI_CHAT_URL.rsplit("/chat/", 1)[0] + "/models", gm))
+    if gq:
+        manbalar.append(("groq", "https://api.groq.com/openai/v1/models", gq))
+    for nom, url, kalit in manbalar:
+        try:
+            r = requests.get(url, headers={"Authorization": "Bearer " + kalit,
+                                           "User-Agent": ua}, timeout=30)
+            if r.status_code != 200:
+                continue
+            for m in r.json().get("data", []):
+                mid = str(m.get("id", "")).replace("models/", "")
+                if mid and not any(s in mid for s in _MODEL_SHOVQIN):
+                    topildi.append(nom + ":" + mid)
+        except Exception as e:
+            logging.warning("Model ro'yxati olinmadi (%s): %s", nom, e)
+    if not topildi:
+        return []
+    with _oz_rivoj_lock:
+        d = _oz_rivoj_yukla()
+        eski = set(d.get("modellar") or [])
+        yangi = sorted(set(topildi) - eski) if eski else []
+        d["modellar"] = sorted(set(topildi))
+        _oz_rivoj_saqla()
+    return yangi
+
+
+def _oz_rivoj_hisobot_matni(yangi_modellar=None):
+    d = _oz_rivoj_yukla()
+    st = d["stat"]
+    lugat = d.get("lugat") or {}
+    qatorlar = ["📈 Haftalik o'z-o'zini tahlil", ""]
+    qatorlar.append("Ishlar: %d ta, %d so'z" % (st["ish"], st["soz"]))
+    if st["jami_bolak"]:
+        qatorlar.append("Gemini audio o'qigan bo'laklar: %d/%d (%d%%)" % (
+            st["gemini_bolak"], st["jami_bolak"],
+            round(100.0 * st["gemini_bolak"] / st["jami_bolak"])))
+    if st["soz"]:
+        qatorlar.append("Noaniq [?] so'zlar: %d (har 1000 so'zga %.1f)" % (
+            st["savol"], 1000.0 * st["savol"] / st["soz"]))
+    eng = sorted(st["savol_sozlar"].items(), key=lambda kv: -kv[1])[:10]
+    if eng:
+        qatorlar += ["", "Bot eng ko'p tushunmagan so'zlar:"]
+        qatorlar += ["  • %s — %d marta" % (w, n) for w, n in eng]
+        qatorlar.append("To'g'risini bilsangiz: /tuzat xato => to'g'ri")
+    if st["organildi"]:
+        qatorlar += ["", "Bu hafta o'zi o'rgangan tuzatishlar:"]
+        qatorlar += ["  • " + x for x in st["organildi"][-15:]]
+    qatorlar.append("")
+    qatorlar.append("Lug'atda jami: %d ta (%d tasi siz o'rgatgan)" % (
+        len(lugat), sum(1 for v in lugat.values() if v.get("manba") == "qo'lda")))
+    if yangi_modellar:
+        qatorlar += ["", "🆕 Yangi AI modellar paydo bo'ldi:"]
+        qatorlar += ["  • " + m for m in yangi_modellar[:15]]
+        qatorlar.append("Bot ularni o'zi ULAMAYDI — sifati o'lchanib, keyin almashtiriladi.")
+    return "\n".join(qatorlar)
+
+
+def oz_rivoj_hisobot_yubor(majburiy=False):
+    """Haftalik hisobot vaqti kelgan bo'lsa (yoki majburiy) adminlarga yuboradi."""
+    bugun = bugungi_kun()
+    with _oz_rivoj_lock:
+        d = _oz_rivoj_yukla()
+        oxirgi = d.get("hisobot_sana") or ""
+        if not oxirgi and not majburiy:
+            d["hisobot_sana"] = bugun          # birinchi ishga tushish — sanoq boshlanadi
+            _oz_rivoj_saqla()
+            return False
+    if not majburiy and _zaxira_kunlar_farqi(oxirgi, bugun) < OZ_RIVOJ_HISOBOT_KUN:
+        return False
+    yangi = _modellarni_tekshir()
+    matn = _oz_rivoj_hisobot_matni(yangi)
+    yetdi = 0
+    for uid in _zaxira_adminlar():
+        try:
+            if telegram_send_message(uid, matn):
+                yetdi += 1
+        except Exception as e:
+            logging.warning("O'z-rivoj hisoboti yuborilmadi (%s): %s", uid, e)
+    if not majburiy:
+        with _oz_rivoj_lock:
+            d = _oz_rivoj_yukla()
+            d["hisobot_sana"] = bugun
+            d["stat"] = _oz_rivoj_bosh_stat()     # haftalik sanoq yangidan
+            _oz_rivoj_saqla()
+    return yetdi > 0
+
+
+def _oz_rivoj_loop():
+    time.sleep(120)
+    while True:
+        try:
+            oz_rivoj_hisobot_yubor()
+        except Exception as e:
+            logging.error("O'z-rivoj hisoboti xatosi: %s", e)
+        time.sleep(OZ_RIVOJ_TEKSHIRUV_SEK)
+
+
+def oz_rivoj_oqimini_boshla():
+    oqim = threading.Thread(target=_oz_rivoj_loop, daemon=True, name="oz_rivoj")
+    oqim.start()
+    return oqim
+
+
+async def tuzat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/tuzat            — lug'atni ko'rsatadi
+       /tuzat xato => to'g'ri — tuzatishni o'rgatadi
+       /tuzat o'chir xato     — tuzatishni olib tashlaydi"""
+    if not is_admin(update):
+        await update.message.reply_text("⛔ Bu buyruq faqat admin uchun.")
+        return
+    matn = (update.message.text or "").split(None, 1)
+    arg = matn[1].strip() if len(matn) > 1 else ""
+    with _oz_rivoj_lock:
+        d = _oz_rivoj_yukla()
+        lugat = d["lugat"]
+        if not arg:
+            if not lugat:
+                javob = ("Lug'at hozircha bo'sh.\n\nO'rgatish: /tuzat maruza => ma'ruza\n"
+                         "Bot o'zi ham o'rganadi: bir xil tuzatish 3 marta uchrasa.")
+            else:
+                q = ["📚 Lug'at (%d ta):" % len(lugat)]
+                for k in sorted(lugat)[:60]:
+                    v = lugat[k]
+                    q.append("%s %s → %s" % ("✍️" if v.get("manba") == "qo'lda" else "🤖",
+                                             k, v.get("togri")))
+                q.append("\n✍️ siz o'rgatgan, 🤖 bot o'zi o'rgangan")
+                javob = "\n".join(q)
+        elif arg.lower().startswith(("o'chir", "ochir", "o‘chir")):
+            kalit = _soz_norm(arg.split(None, 1)[1] if len(arg.split(None, 1)) > 1 else "")
+            if kalit in lugat:
+                del lugat[kalit]
+                d["nomzod"].pop(kalit, None)
+                _oz_rivoj_saqla()
+                javob = "🗑 O'chirildi: " + kalit
+            else:
+                javob = "Lug'atda yo'q: " + (kalit or "(bo'sh)")
+        else:
+            m = re.match(r"^(.+?)\s*(?:=>|->|—>|→|=)\s*(.+)$", arg)
+            if not m:
+                javob = "Format: /tuzat xato => to'g'ri"
+            else:
+                x, y = _soz_norm(m.group(1)), m.group(2).strip()
+                if not x or not y or " " in x:
+                    javob = "Bitta so'z kiriting: /tuzat xato => to'g'ri"
+                else:
+                    lugat[x] = {"togri": y, "manba": "qo'lda", "soni": 0,
+                                "sana": bugungi_kun()}
+                    _oz_rivoj_saqla()
+                    javob = ("✅ O'rgandim: %s → %s\nEndi har bir matnda shunday "
+                             "tuzataman." % (x, y))
+    await update.message.reply_text(javob)
+
+
+async def rivoj_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/rivoj — o'z-o'zini tahlil hisobotini hozir ko'rsatadi."""
+    if not is_admin(update):
+        await update.message.reply_text("⛔ Bu buyruq faqat admin uchun.")
+        return
+    yangi = await asyncio.to_thread(_modellarni_tekshir)
+    await update.message.reply_text(_oz_rivoj_hisobot_matni(yangi))
+# === [/O'Z-O'ZINI RIVOJLANTIRISH] =======================================
+
+
 def telegram_send_voice(chat_id, file_path, caption=None):
     """Voice/audio yuboradi. Katta fayl (> 1 MB) bo'lsa sendAudio orqali yuboriladi
     (sendVoice 1 MB lik chegaraga ega, uzun audio uchun mos emas)."""
@@ -11548,6 +12142,8 @@ def main():
     app.add_handler(CommandHandler("balance", balance_cmd))
     app.add_handler(CommandHandler("tariflar", tariflar_cmd))
     app.add_handler(CommandHandler("davom", davom_cmd))
+    app.add_handler(CommandHandler("tuzat", tuzat_cmd))
+    app.add_handler(CommandHandler("rivoj", rivoj_cmd))
     app.add_handler(CommandHandler("buy", buy_cmd))
     app.add_handler(CommandHandler("tavsiya", tavsiya_cmd))
     app.add_handler(CommandHandler("openai", openai_cmd))
@@ -11621,6 +12217,8 @@ def main():
     # Ma'lumot bazasini har kuni adminning Telegramiga yuboradi. Server
     # o'chsa ham nusxa foydalanuvchining telefonida qoladi.
     zaxira_oqimini_boshla()
+    # Haftalik o'z-o'zini tahlil + yangi AI modellarni kuzatish
+    oz_rivoj_oqimini_boshla()
 
     print(f"✅ MNSM bot ishga tushdi... (HTTP: {HTTP_PORT}, WebApp: {WEBAPP_URL})")
     app.run_polling(bootstrap_retries=BOOTSTRAP_URINISH)

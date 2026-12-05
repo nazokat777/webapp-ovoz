@@ -76,7 +76,7 @@ _asl_clean = bot._cleanup_uzbek_transcript
 _chaqiruvlar = []
 
 
-def _soxta_whisper(fp, lang, cb=None, failed=None):
+def _soxta_whisper(fp, lang, cb=None, failed=None, **kw):
     _chaqiruvlar.append(lang)
     if lang == "ru":
         return fonetik
@@ -98,7 +98,7 @@ try:
           "qutqaruvdan keyin language=uz bo'lishi kerak")
 
     # Haqiqiy ruscha audio — qutqaruv ISHGA TUSHMASLIGI kerak
-    def _soxta_ruscha(fp, lang, cb=None, failed=None):
+    def _soxta_ruscha(fp, lang, cb=None, failed=None, **kw):
         _chaqiruvlar.append(lang)
         return ruscha
 
@@ -110,7 +110,7 @@ try:
     check("ruscha matn o'zgarmagan", "Начинаем" in natija)
 
     # Qutqaruv bo'sh qaytarsa asl natija saqlanadi
-    def _soxta_bosh(fp, lang, cb=None, failed=None):
+    def _soxta_bosh(fp, lang, cb=None, failed=None, **kw):
         _chaqiruvlar.append(lang)
         return fonetik if lang == "ru" else ""
 

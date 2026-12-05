@@ -118,6 +118,11 @@ def _fake_post(url, **kw):
     return _wrap(url, text)
 
 
+# Bu sinov WHISPER quvurini tekshiradi (segment vaqtlari, ulash kesimi).
+# Gemini audio (2026-12-05 dan o'zbekda birinchi) o'z sinovida:
+# tests/test_oz_rivoj.py. Lokal .env da GEMINI kaliti bo'lgani uchun
+# bu yerda aniq o'chiriladi — aks holda chaqiruv soni boshqacha.
+bot.GEMINI_STT_YOQ = False
 _real_post = bot.requests.post
 bot.requests.post = _fake_post
 # Sekin retry kutishlarini nolga tushiramiz (test tez bo'lsin)

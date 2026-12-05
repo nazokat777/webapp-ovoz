@@ -47,3 +47,6 @@ memory
 *.bat
 DEPLOY.md
 fly.toml
+
+# O'z-rivoj holati /data da yashaydi, image ichida emas
+oz_rivoj.json*
